@@ -789,15 +789,23 @@ func calculateConditions(ctx context.Context, r *RayServiceReconciler, rayServic
 	if rayServiceInstance.Status.Conditions == nil {
 		rayServiceInstance.Status.Conditions = []metav1.Condition{}
 	}
-	if len(rayServiceInstance.Status.Conditions) == 0 {
+
+	// The spec has passed validation at this point, so a ValidationFailed reason is left over from an earlier spec.
+	readyCond := meta.FindStatusCondition(rayServiceInstance.Status.Conditions, string(rayv1.RayServiceReady))
+	hasStaleValidationFailure := readyCond != nil && readyCond.Reason == string(rayv1.RayServiceValidationFailed)
+	hasActiveCluster := rayServiceInstance.Status.ActiveServiceStatus.RayClusterName != ""
+
+	if len(rayServiceInstance.Status.Conditions) == 0 || (hasStaleValidationFailure && !hasActiveCluster) {
 		message := "RayService is initializing"
+		// Remove the stale condition to reset its LastTransitionTime, which the initializing timeout is measured from.
+		meta.RemoveStatusCondition(&rayServiceInstance.Status.Conditions, string(rayv1.RayServiceReady))
 		setCondition(rayServiceInstance, rayv1.RayServiceReady, metav1.ConditionFalse, rayv1.RayServiceInitializing, message)
 		setCondition(rayServiceInstance, rayv1.UpgradeInProgress, metav1.ConditionFalse, rayv1.RayServiceInitializing, message)
 	}
 
 	if rayServiceInstance.Status.NumServeEndpoints > 0 {
 		setCondition(rayServiceInstance, rayv1.RayServiceReady, metav1.ConditionTrue, rayv1.NonZeroServeEndpoints, "Number of serve endpoints is greater than 0")
-	} else if meta.IsStatusConditionTrue(rayServiceInstance.Status.Conditions, string(rayv1.RayServiceReady)) {
+	} else if meta.IsStatusConditionTrue(rayServiceInstance.Status.Conditions, string(rayv1.RayServiceReady)) || (hasStaleValidationFailure && hasActiveCluster) {
 		setCondition(rayServiceInstance, rayv1.RayServiceReady, metav1.ConditionFalse, rayv1.ZeroServeEndpoints, "Number of serve endpoints dropped to 0")
 	} else {
 		// Check if initializing timeout has been exceeded

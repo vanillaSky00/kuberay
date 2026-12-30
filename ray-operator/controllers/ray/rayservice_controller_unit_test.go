@@ -805,6 +805,36 @@ func TestCalculateConditions(t *testing.T) {
 			expectedReason:          string(rayv1.ZeroServeEndpoints),
 		},
 		{
+			name: "Ready condition drops ValidationFailed and returns to Initializing if there is no active cluster",
+			rayServiceInstance: rayv1.RayService{
+				Status: rayv1.RayServiceStatuses{
+					PendingServiceStatus: rayv1.RayServiceStatus{
+						RayClusterName: "pending-cluster",
+					},
+				},
+			},
+			conditionType:           rayv1.RayServiceReady,
+			originalConditionStatus: metav1.ConditionFalse,
+			originalReason:          string(rayv1.RayServiceValidationFailed),
+			expectedConditionStatus: metav1.ConditionFalse,
+			expectedReason:          string(rayv1.RayServiceInitializing),
+		},
+		{
+			name: "Ready condition drops ValidationFailed if the active cluster has no serve endpoints",
+			rayServiceInstance: rayv1.RayService{
+				Status: rayv1.RayServiceStatuses{
+					ActiveServiceStatus: rayv1.RayServiceStatus{
+						RayClusterName: "active-cluster",
+					},
+				},
+			},
+			conditionType:           rayv1.RayServiceReady,
+			originalConditionStatus: metav1.ConditionFalse,
+			originalReason:          string(rayv1.RayServiceValidationFailed),
+			expectedConditionStatus: metav1.ConditionFalse,
+			expectedReason:          string(rayv1.ZeroServeEndpoints),
+		},
+		{
 			name: "UpgradeInProgress condition is true if both active and pending clusters exist",
 			rayServiceInstance: rayv1.RayService{
 				Status: rayv1.RayServiceStatuses{
@@ -2922,6 +2952,71 @@ func TestHandleSuspendResumeResetsReadyToInitializing(t *testing.T) {
 
 	assert.WithinDuration(t, time.Now(), upgradeCond.LastTransitionTime.Time, 5*time.Second,
 		"UpgradeInProgress LastTransitionTime must reset on resume")
+}
+
+// TestRayServiceRecoverFromValidationFailure verifies that a RayService created with an invalid spec starts
+// initializing, with a fresh initializing timeout, once the spec is fixed.
+func TestRayServiceRecoverFromValidationFailure(t *testing.T) {
+	newScheme := runtime.NewScheme()
+	_ = rayv1.AddToScheme(newScheme)
+	_ = corev1.AddToScheme(newScheme)
+	_ = discoveryv1.AddToScheme(newScheme)
+
+	ctx := context.Background()
+	rayService := &rayv1.RayService{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "test-service",
+			Namespace:   "default",
+			Finalizers:  []string{utils.RayServiceFinalizer},
+			Annotations: map[string]string{utils.RayServiceInitializingTimeoutAnnotation: "30m"},
+		},
+		// The spec is invalid because the head group has no container.
+		Spec: rayv1.RayServiceSpec{},
+	}
+	fakeClient := clientFake.NewClientBuilder().
+		WithScheme(newScheme).
+		WithRuntimeObjects(rayService).
+		WithStatusSubresource(rayService).
+		Build()
+	r := &RayServiceReconciler{
+		Client:                       fakeClient,
+		Recorder:                     &events.FakeRecorder{},
+		Scheme:                       newScheme,
+		ServeConfigs:                 lru.New(utils.ServeConfigLRUSize),
+		RayClusterDeletionTimestamps: cmap.New[time.Time](),
+	}
+	namespacedName := client.ObjectKeyFromObject(rayService)
+
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: namespacedName})
+	require.NoError(t, err)
+	require.NoError(t, fakeClient.Get(ctx, namespacedName, rayService))
+	readyCond := meta.FindStatusCondition(rayService.Status.Conditions, string(rayv1.RayServiceReady))
+	require.NotNil(t, readyCond)
+	require.Equal(t, string(rayv1.RayServiceValidationFailed), readyCond.Reason)
+
+	// The user fixes the spec after more time than the initializing timeout has passed.
+	readyCond.LastTransitionTime = metav1.NewTime(time.Now().Add(-1 * time.Hour))
+	require.NoError(t, fakeClient.Status().Update(ctx, rayService))
+	rayService.Spec.RayClusterSpec.HeadGroupSpec.Template.Spec.Containers = []corev1.Container{
+		{Name: "ray-head", Image: "rayproject/ray:latest"},
+	}
+	require.NoError(t, fakeClient.Update(ctx, rayService))
+
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: namespacedName})
+	require.NoError(t, err)
+	require.NoError(t, fakeClient.Get(ctx, namespacedName, rayService))
+	assert.NotEmpty(t, rayService.Status.PendingServiceStatus.RayClusterName)
+
+	readyCond = meta.FindStatusCondition(rayService.Status.Conditions, string(rayv1.RayServiceReady))
+	require.NotNil(t, readyCond)
+	assert.Equal(t, metav1.ConditionFalse, readyCond.Status)
+	assert.Equal(t, string(rayv1.RayServiceInitializing), readyCond.Reason)
+	assert.WithinDuration(t, time.Now(), readyCond.LastTransitionTime.Time, 5*time.Second)
+
+	upgradeCond := meta.FindStatusCondition(rayService.Status.Conditions, string(rayv1.UpgradeInProgress))
+	require.NotNil(t, upgradeCond)
+	assert.Equal(t, metav1.ConditionFalse, upgradeCond.Status)
+	assert.Equal(t, string(rayv1.RayServiceInitializing), upgradeCond.Reason)
 }
 
 func Test_RayServiceReconcileManagedBy(t *testing.T) {
