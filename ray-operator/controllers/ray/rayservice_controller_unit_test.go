@@ -3028,6 +3028,117 @@ func Test_RayServiceReconcileManagedBy(t *testing.T) {
 	}
 }
 
+// TestRayServiceReconcileHeadPodNotFound verifies that a missing head Pod does not stop the reconciliation of the
+// RayService status. The head Pod stays missing when its creation keeps being rejected, for example by a ResourceQuota
+// or by Pod Security admission.
+func TestRayServiceReconcileHeadPodNotFound(t *testing.T) {
+	newScheme := runtime.NewScheme()
+	_ = rayv1.AddToScheme(newScheme)
+	_ = corev1.AddToScheme(newScheme)
+	_ = discoveryv1.AddToScheme(newScheme)
+
+	const pendingClusterName = "pending-cluster"
+
+	tests := []struct {
+		name                 string
+		updatedImage         string
+		expectedReason       rayv1.RayServiceConditionReason
+		timeInInitializing   time.Duration
+		expectPendingCluster bool
+		expectSameCluster    bool
+	}{
+		{
+			name:                 "Keep the pending cluster if nothing has changed",
+			timeInInitializing:   time.Minute,
+			expectedReason:       rayv1.RayServiceInitializing,
+			expectPendingCluster: true,
+			expectSameCluster:    true,
+		},
+		{
+			name:                 "Prepare a new pending cluster if the cluster spec is updated",
+			updatedImage:         "rayproject/ray:updated",
+			timeInInitializing:   time.Minute,
+			expectedReason:       rayv1.RayServiceInitializing,
+			expectPendingCluster: true,
+			expectSameCluster:    false,
+		},
+		{
+			name:                 "Mark the RayService as failed if the initializing timeout is exceeded",
+			timeInInitializing:   time.Hour,
+			expectedReason:       rayv1.RayServiceInitializingTimeout,
+			expectPendingCluster: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			rayService := &rayv1.RayService{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test-service",
+					Namespace:   "default",
+					Finalizers:  []string{utils.RayServiceFinalizer},
+					Annotations: map[string]string{utils.RayServiceInitializingTimeoutAnnotation: "30m"},
+				},
+				Spec: rayv1.RayServiceSpec{
+					RayClusterSpec: rayv1.RayClusterSpec{
+						HeadGroupSpec: rayv1.HeadGroupSpec{
+							Template: corev1.PodTemplateSpec{
+								Spec: corev1.PodSpec{
+									Containers: []corev1.Container{{Name: "ray-head", Image: "rayproject/ray:latest"}},
+								},
+							},
+						},
+					},
+				},
+				Status: rayv1.RayServiceStatuses{
+					PendingServiceStatus: rayv1.RayServiceStatus{RayClusterName: pendingClusterName},
+					Conditions: []metav1.Condition{
+						{
+							Type:               string(rayv1.RayServiceReady),
+							Status:             metav1.ConditionFalse,
+							Reason:             string(rayv1.RayServiceInitializing),
+							LastTransitionTime: metav1.NewTime(time.Now().Add(-tc.timeInInitializing)),
+						},
+					},
+				},
+			}
+			pendingCluster, err := constructRayClusterForRayService(rayService, pendingClusterName, newScheme)
+			require.NoError(t, err)
+			if tc.updatedImage != "" {
+				rayService.Spec.RayClusterSpec.HeadGroupSpec.Template.Spec.Containers[0].Image = tc.updatedImage
+			}
+
+			fakeClient := clientFake.NewClientBuilder().
+				WithScheme(newScheme).
+				WithRuntimeObjects(rayService, pendingCluster).
+				WithStatusSubresource(rayService).
+				Build()
+			r := &RayServiceReconciler{
+				Client:                       fakeClient,
+				Recorder:                     &events.FakeRecorder{},
+				Scheme:                       newScheme,
+				ServeConfigs:                 lru.New(utils.ServeConfigLRUSize),
+				RayClusterDeletionTimestamps: cmap.New[time.Time](),
+			}
+
+			namespacedName := client.ObjectKeyFromObject(rayService)
+			_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: namespacedName})
+			require.NoError(t, err)
+
+			updatedRayService := &rayv1.RayService{}
+			require.NoError(t, fakeClient.Get(ctx, namespacedName, updatedRayService))
+			readyCond := meta.FindStatusCondition(updatedRayService.Status.Conditions, string(rayv1.RayServiceReady))
+			require.NotNil(t, readyCond)
+			assert.Equal(t, string(tc.expectedReason), readyCond.Reason)
+
+			updatedClusterName := updatedRayService.Status.PendingServiceStatus.RayClusterName
+			assert.Equal(t, tc.expectPendingCluster, updatedClusterName != "")
+			assert.Equal(t, tc.expectSameCluster, updatedClusterName == pendingClusterName)
+		})
+	}
+}
+
 func TestReconcileRollbackState(t *testing.T) {
 	ctx := context.TODO()
 	namespace := "test-ns"

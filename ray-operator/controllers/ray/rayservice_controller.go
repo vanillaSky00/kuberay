@@ -2114,7 +2114,10 @@ func (r *RayServiceReconciler) updateHeadPodServeLabel(ctx context.Context, rayS
 		return err
 	}
 	if headPod == nil {
-		return fmt.Errorf("found 0 head. cluster name %s, namespace %v", rayClusterInstance.Name, rayClusterInstance.Namespace)
+		// There is no label to update. Don't return an error here: it would stop the reconciliation before the status is
+		// calculated, so a RayService whose head Pod can't be created would neither pick up a new spec nor time out.
+		ctrl.LoggerFrom(ctx).Info("Skipping the serve label update because the head Pod doesn't exist", "clusterName", rayClusterInstance.Name)
+		return nil
 	}
 
 	rayContainer := headPod.Spec.Containers[utils.RayContainerIndex]
