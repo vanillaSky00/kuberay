@@ -72,6 +72,12 @@ func (r *RayCronJobReconciler) Reconcile(ctx context.Context, request ctrl.Reque
 		return ctrl.Result{RequeueAfter: RayCronJobDefaultRequeueDuration}, err
 	}
 
+	// A foreground deletion keeps the RayCronJob until its RayJobs are gone. Do not schedule new RayJobs meanwhile.
+	if !rayCronJobInstance.DeletionTimestamp.IsZero() {
+		logger.Info("RayCronJob is being deleted, no new RayJobs will be created.", "deletionTimestamp", rayCronJobInstance.DeletionTimestamp)
+		return ctrl.Result{}, nil
+	}
+
 	// Please do NOT modify `originalRayCronJobInstance` in the following code.
 	originalRayCronJobInstance := rayCronJobInstance.DeepCopy()
 

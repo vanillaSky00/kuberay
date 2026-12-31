@@ -328,6 +328,44 @@ func TestRayCronJobReconcile_Suspend(t *testing.T) {
 	}
 }
 
+// A foreground deletion keeps the RayCronJob around until its RayJobs are gone, so a tick can
+// become due while the RayCronJob is terminating.
+func TestRayCronJobReconcile_Deleting(t *testing.T) {
+	ctx := context.Background()
+
+	rayCronJob := rayCronJobTemplate("deleting-cronjob", "default", "*/5 * * * *")
+	rayCronJob.Finalizers = []string{metav1.FinalizerDeleteDependents}
+	lastScheduleTime := metav1.NewTime(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
+	rayCronJob.Status.LastScheduleTime = &lastScheduleTime
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, rayv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	fakeClient := clientFake.NewClientBuilder().
+		WithScheme(scheme).
+		WithRuntimeObjects(rayCronJob).
+		WithStatusSubresource(rayCronJob).
+		Build()
+	require.NoError(t, fakeClient.Delete(ctx, rayCronJob))
+
+	reconciler := &RayCronJobReconciler{
+		Client:   fakeClient,
+		Scheme:   scheme,
+		Recorder: &events.FakeRecorder{},
+		clock:    clocktesting.NewFakeClock(time.Date(2024, 1, 1, 0, 5, 30, 0, time.UTC)),
+	}
+
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: "deleting-cronjob", Namespace: "default"}}
+	result, err := reconciler.Reconcile(ctx, request)
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{}, result)
+
+	rayJobList := &rayv1.RayJobList{}
+	require.NoError(t, fakeClient.List(ctx, rayJobList))
+	assert.Empty(t, rayJobList.Items, "should not create a RayJob while the RayCronJob is being deleted")
+}
+
 func TestGetRayJobName_Deterministic(t *testing.T) {
 	tick := time.Date(2024, 1, 1, 0, 5, 0, 0, time.UTC)
 
