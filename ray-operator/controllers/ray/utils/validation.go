@@ -1049,9 +1049,12 @@ func validateLegacyDeletionPolicies(rayJob *rayv1.RayJob) error {
 
 // ValidateRayCronJobSpec validates the RayCronJob specification
 func ValidateRayCronJobSpec(rayCronJob *rayv1.RayCronJob) error {
-	// Bound the name so the deterministic child RayJob name (getRayJobName) stays valid.
+	// Check the name so the deterministic child RayJob name (getRayJobName) stays valid.
 	if len(rayCronJob.Name) > MaxRayCronJobNameLength {
 		return fmt.Errorf("RayCronJob name should be no more than %d characters", MaxRayCronJobNameLength)
+	}
+	if errs := validation.IsDNS1035Label(rayCronJob.Name); len(errs) > 0 {
+		return fmt.Errorf("RayCronJob name should be a valid DNS1035 label: %v", errs)
 	}
 
 	// Validate cron schedule format
@@ -1072,9 +1075,10 @@ func ValidateRayCronJobSpec(rayCronJob *rayv1.RayCronJob) error {
 		}
 	}
 
-	// Validate the ray job spec
+	// Validate the ray job spec. The annotations are needed because some checks depend on them.
 	rayJob := &rayv1.RayJob{
-		Spec: rayCronJob.Spec.JobTemplate.Spec,
+		ObjectMeta: metav1.ObjectMeta{Annotations: rayCronJob.Spec.JobTemplate.Annotations},
+		Spec:       rayCronJob.Spec.JobTemplate.Spec,
 	}
 
 	if err := ValidateRayJobSpec(rayJob); err != nil {

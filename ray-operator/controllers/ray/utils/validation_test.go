@@ -3408,6 +3408,51 @@ func TestValidateRayCronJobSpec(t *testing.T) {
 			expectError: true,
 			errorMsg:    "RayCronJob name should be no more than",
 		},
+		{
+			// "2h-report" is a valid Kubernetes object name, but the child RayJob "2h-report-<minuteHash>" always fails validation.
+			name: "RayCronJob name is not a DNS1035 label",
+			cronJob: &rayv1.RayCronJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "2h-report",
+					Namespace: "default",
+				},
+				Spec: rayv1.RayCronJobSpec{
+					Schedule: "*/5 * * * *",
+					JobTemplate: rayv1.RayJobTemplateSpec{
+						Spec: rayv1.RayJobSpec{
+							RayClusterSpec: createBasicRayClusterSpec(),
+						},
+					},
+				},
+			},
+			expectError: true,
+			errorMsg:    "RayCronJob name should be a valid DNS1035 label",
+		},
+		{
+			name: "RayJob template enables GCS fault tolerance with an annotation",
+			cronJob: &rayv1.RayCronJob{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-cronjob",
+					Namespace: "default",
+				},
+				Spec: rayv1.RayCronJobSpec{
+					Schedule: "*/5 * * * *",
+					JobTemplate: rayv1.RayJobTemplateSpec{
+						ObjectMeta: metav1.ObjectMeta{
+							Annotations: map[string]string{RayFTEnabledAnnotationKey: "true"},
+						},
+						Spec: rayv1.RayJobSpec{
+							RayClusterSpec: &rayv1.RayClusterSpec{
+								HeadGroupSpec: rayv1.HeadGroupSpec{
+									Template: podTemplateSpec([]corev1.EnvVar{{Name: RAY_REDIS_ADDRESS, Value: "redis:6379"}}, nil),
+								},
+							},
+						},
+					},
+				},
+			},
+			expectError: false,
+		},
 	}
 
 	for _, tc := range tests {
