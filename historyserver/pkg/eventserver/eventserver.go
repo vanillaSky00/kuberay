@@ -328,6 +328,19 @@ func (h *EventHandler) storeEvent(clusterSessionKey string, eventMap map[string]
 								a.ExitDetails = errMsg
 							}
 						}
+						// The other death causes only carry a message. Match the ones the Ray Dashboard shows.
+						// Ref: https://github.com/ray-project/ray/blob/da026405f0827a2aed07365a3111c64f3924dd83/python/ray/dashboard/modules/node/node_head.py#L130-L143
+						for causeField, msgField := range map[string]string{
+							"runtimeEnvFailedContext":    "errorMessage",
+							"actorUnschedulableContext":  "errorMessage",
+							"creationTaskFailureContext": "formattedExceptionString",
+						} {
+							if ctx, ok := deathCauseMap[causeField].(map[string]any); ok {
+								if errMsg, ok := ctx[msgField].(string); ok {
+									a.ExitDetails = errMsg
+								}
+							}
+						}
 					}
 				}
 			}

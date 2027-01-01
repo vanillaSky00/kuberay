@@ -62,7 +62,7 @@ type Actor struct {
 	// RequiredResources type changed from int to float64 to match Ray protobuf
 	RequiredResources map[string]float64 `json:"requiredResources,omitempty"`
 
-	// ExitDetails is extracted from deathCause.actorDiedErrorContext.errorMessage
+	// ExitDetails is the error message extracted from deathCause
 	ExitDetails string `json:"exitDetails,omitempty"`
 
 	ReprName      string            `json:"reprName,omitempty"`

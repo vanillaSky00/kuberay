@@ -813,6 +813,64 @@ func TestActorLifecycleEventDeduplication(t *testing.T) {
 
 // TestDriverJobLifeCycleEventDuplication tests that duplicate events are properly filtered and sorted
 // TODO(chiayi): Update once more fields are added to driver job event
+func TestActorDeathCauseExitDetails(t *testing.T) {
+	const (
+		testClusterName = "cluster1"
+		testActorID     = "aaaabbbb1234aaaabbbb123401000000" // See TestStoreEvent for the ID layout.
+	)
+
+	tests := []struct {
+		name       string
+		deathCause map[string]any
+		want       string
+	}{
+		{
+			name:       "actor died",
+			deathCause: map[string]any{"actorDiedErrorContext": map[string]any{"errorMessage": "worker died"}},
+			want:       "worker died",
+		},
+		{
+			name:       "runtime env setup failed",
+			deathCause: map[string]any{"runtimeEnvFailedContext": map[string]any{"errorMessage": "pip install failed"}},
+			want:       "pip install failed",
+		},
+		{
+			name:       "actor unschedulable",
+			deathCause: map[string]any{"actorUnschedulableContext": map[string]any{"errorMessage": "node is gone"}},
+			want:       "node is gone",
+		},
+		{
+			name: "constructor raised an exception",
+			deathCause: map[string]any{"creationTaskFailureContext": map[string]any{
+				"language":                 "PYTHON",
+				"formattedExceptionString": "ValueError: bad init",
+			}},
+			want: "ValueError: bad init",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewEventHandler(nil)
+			require.NoError(t, h.storeEvent(testClusterName, map[string]any{
+				"eventType": string(types.ACTOR_LIFECYCLE_EVENT),
+				"actorLifecycleEvent": map[string]any{
+					"actorId": testActorID,
+					"stateTransitions": []any{map[string]any{
+						"state":      string(types.DEAD),
+						"timestamp":  "2026-01-01T00:00:00Z",
+						"deathCause": tt.deathCause,
+					}},
+				},
+			}))
+
+			actor, ok := h.getActorsMap(testClusterName)[testActorID]
+			require.True(t, ok)
+			assert.Equal(t, types.DEAD, actor.State)
+			assert.Equal(t, tt.want, actor.ExitDetails)
+		})
+	}
+}
+
 func TestDriverJobLifecycleEventDuplication(t *testing.T) {
 	// IDs follow Ray's ID spec; see TestStoreEvent for rationale.
 	const (
