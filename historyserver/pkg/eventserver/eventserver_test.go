@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -511,6 +512,73 @@ func TestTaskLifecycleEventDeduplication(t *testing.T) {
 			if len(task.StateTransitions) != len(tt.wantEvents) {
 				t.Errorf("Event count = %d, want %d", len(task.StateTransitions), len(tt.wantEvents))
 			}
+		})
+	}
+}
+
+// TestTaskLifecycleEventPartialUpdates replays the two lifecycle events Ray exports for one
+// failed attempt: the owner reports the error, the executor reports the PID. They come from
+// different processes, and often different nodes, so they can be replayed in either order.
+func TestTaskLifecycleEventPartialUpdates(t *testing.T) {
+	const (
+		testClusterName = "cluster1"
+		// See TestStoreEvent for the ID layout.
+		testTaskID = "ccccdddd5678ccccffffffffffffffffffffffff01000000"
+	)
+
+	makeEvent := func(fields map[string]any) map[string]any {
+		event := map[string]any{"taskId": testTaskID, "taskAttempt": float64(0)}
+		maps.Copy(event, fields)
+		return map[string]any{
+			"eventType":          string(types.TASK_LIFECYCLE_EVENT),
+			"taskLifecycleEvent": event,
+		}
+	}
+	ownerEvent := makeEvent(map[string]any{
+		"stateTransitions": []any{
+			map[string]any{"state": "SUBMITTED_TO_WORKER", "timestamp": "2026-01-01T00:00:01Z"},
+			map[string]any{"state": "FAILED", "timestamp": "2026-01-01T00:00:03Z"},
+		},
+		"rayErrorInfo": map[string]any{
+			"errorType":    string(types.TaskExecutionException),
+			"errorMessage": "ValueError: boom",
+		},
+	})
+	executorEvent := makeEvent(map[string]any{
+		"stateTransitions": []any{
+			map[string]any{"state": "RUNNING", "timestamp": "2026-01-01T00:00:02Z"},
+		},
+		"workerPid":        float64(1234),
+		"isDebuggerPaused": false,
+		"actorReprName":    "Counter(1)",
+	})
+
+	tests := []struct {
+		name   string
+		events []map[string]any
+	}{
+		{name: "owner event replayed first", events: []map[string]any{ownerEvent, executorEvent}},
+		{name: "executor event replayed first", events: []map[string]any{executorEvent, ownerEvent}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewEventHandler(nil)
+			for _, event := range tt.events {
+				require.NoError(t, h.storeEvent(testClusterName, event))
+			}
+
+			tasks := h.getTasks(testClusterName)
+			require.Len(t, tasks, 1)
+			task := tasks[0]
+			assert.Equal(t, types.FAILED, task.State)
+			assert.Equal(t, 1234, task.WorkerPID)
+			require.NotNil(t, task.RayErrorInfo)
+			assert.Equal(t, types.TaskExecutionException, task.RayErrorInfo.ErrorType)
+			assert.Equal(t, "ValueError: boom", task.RayErrorInfo.ErrorMessage)
+			require.NotNil(t, task.IsDebuggerPaused)
+			assert.False(t, *task.IsDebuggerPaused)
+			require.NotNil(t, task.ActorReprName)
+			assert.Equal(t, "Counter(1)", *task.ActorReprName)
 		})
 	}
 }

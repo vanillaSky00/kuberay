@@ -840,7 +840,13 @@ func (h *EventHandler) handleTaskLifecycleEvent(eventMap map[string]any, cluster
 
 		// TODO(jiangjiawei1103): Before beta, the lifecycle-related fields are overwritten.
 		// In beta, the complete historical replay will be supported.
-		task.RayErrorInfo = currTask.RayErrorInfo
+		//
+		// Lifecycle events are partial updates from the task's owner and executor, and are not
+		// replayed in order. Only overwrite the fields this event carries, like Ray's GCS does.
+		// Ref: https://github.com/ray-project/ray/blob/da026405f0827a2aed07365a3111c64f3924dd83/src/ray/gcs/gcs_ray_event_converter.cc#L142-L160
+		if currTask.RayErrorInfo != nil {
+			task.RayErrorInfo = currTask.RayErrorInfo
+		}
 		if currTask.NodeID != "" {
 			task.NodeID = currTask.NodeID
 		}
@@ -850,8 +856,12 @@ func (h *EventHandler) handleTaskLifecycleEvent(eventMap map[string]any, cluster
 		if currTask.WorkerPID != 0 {
 			task.WorkerPID = currTask.WorkerPID
 		}
-		task.IsDebuggerPaused = currTask.IsDebuggerPaused
-		task.ActorReprName = currTask.ActorReprName
+		if currTask.IsDebuggerPaused != nil {
+			task.IsDebuggerPaused = currTask.IsDebuggerPaused
+		}
+		if currTask.ActorReprName != nil {
+			task.ActorReprName = currTask.ActorReprName
+		}
 		task.State = task.GetLastState()
 
 		// Derive creation time, start time and end time from state transitions.
