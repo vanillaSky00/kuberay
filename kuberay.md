@@ -2,6 +2,67 @@
 
 每天的焦點、審過的函式、結果與下一步。沒改動過的函式不重審。
 
+## 2027-01-02
+
+upstream master：`cb88054f4a4cdc3c9f1abee1780ca1cdadc6bd67`（和前兩天相同）
+
+### 焦點與理由
+
+`historyserver/pkg/eventserver/eventserver.go` 和 `historyserver/pkg/historyserver/router.go`
+
+- 前一天排的下一個。`router.go` 12 個月被 6 個 fix commit 改過，`eventserver.go` 3 個；History Server 最近 45 天還有 fix 進來（5483、5527、5532、5665）。
+- 能在這裡測：單元測試之外，還能用 pip 裝真的 Ray 收事件（見「環境」）。
+- 密度數字沿用 2026-12-31 的統計，下次重算：2027-01-07。
+
+### 審過的函式
+
+- 整個檔案：`eventserver.go`、`router.go`、`reader.go`、`session_loader.go`、`clientmanager.go`、`timeline.go`、`cluster_status.go`、`eventcollector.go`、`log_event_reader.go`、`utils/filter.go`、`utils/utils.go`、`utils/tasksummary.go`、`eventserver/types` 的 task / actor / job / node
+- 沒看：`session_processor.go`、`server.go`、`debug_state.go` 的解析、`logcollector/`、各 storage 後端、`types/log_event.go` 的後半
+
+### 修好的 bug
+
+1. 任務的 lifecycle 事件是 owner 和 executor 分開送的部分更新，重播順序不固定；`handleTaskLifecycleEvent` 無條件覆蓋 `RayErrorInfo`（還有 `IsDebuggerPaused`、`ActorReprName`），後到的事件會把錯誤清掉，FAILED 任務的 error_type / error_message 變成 null。
+   - branch：`fix/historyserver-keep-task-error-info`
+2. Actor 死因只讀 `actorDiedErrorContext`。建構子丟例外、runtime env 失敗、無法排程這三種的 exitDetail 都是空字串，live dashboard 卻看得到。
+   - branch：`fix/historyserver-actor-exit-detail`
+
+兩個都用真的 Ray 2.58.0 兩節點叢集送出的事件重現。v1.6.0、v1.7.0、v1.8.0 都有同樣的程式碼（只比對原始碼）。狀態：等使用者決定要不要送 upstream。
+
+### 確認但未修
+
+- GCS FT 開過之後關掉（移除 gcsFaultToleranceOptions），RayCluster 刪除時會停在 Terminating：fake client 確認 finalizer 沒人移除，而且不 requeue。沒用 envtest 驗證，`ENABLE_GCS_FT_REDIS_CLEANUP=false` 那條路只讀過程式碼。
+  - 很可能就是 issue 4767（標題：KubeRay does not remove Ray Cluster finalizer in many cases），頁面仍讀不到。PR 5608 和 5671 的 diff 都沒處理這個情況。使用者確認 issue 內容之前不要做。
+
+### 撞到別人的
+
+- Ray C++ 寫的事件（timestamp 是數字、欄位叫 host_name / pid）被 `/events` 丟掉：PR 5570。只比對過 Ray 原始碼，沒有自己重現。
+
+### 未確認的懷疑點（下次先看）
+
+- `GetFilterableFieldValue` 只認得 `task_name`、`task_type`，Ray 的 state API 欄位是 `name`、`type`、`func_or_class_name`、`node_id` 等；`filter_keys=name` 看起來永遠回 0 筆，`!=` 則全部通過。Ray 前端只用 job_id 和 task_id，受影響的是 CLI / SDK。程式碼註解說目前只支援部分欄位，要先判斷是不是刻意的。
+- Ray 的 ALIVE 事件已經帶 pid 和 port，History Server 只從死因拿 pid，所以還活著或其他死因的 actor pid 會是 0。沒有測。
+- 只帶 `isDebuggerPaused`、沒有狀態轉換的 lifecycle 事件會被拒收。影響低。
+
+### 誤判或刻意設計
+
+- `a.StartTime` 在 actor 重啟後可能不是第一次 ALIVE：actor 事件都來自 GCS、依時間寫入，實際上不會亂序。
+- OOM 死掉的 actor（`oomContext`）沒有 exitDetail：Ray 的 live dashboard 也不顯示，維持一致，沒有加。
+- `/events` 用整數解析 timestamp：Ray 的 Python logger 寫的就是整數秒，沒問題。
+
+### 環境
+
+- `pip install "ray[default]==2.58.0"` 裝得起來。用 `ray.cluster_utils.Cluster` 開兩個節點，各自設 `RAY_DASHBOARD_AGGREGATOR_AGENT_EVENTS_EXPORT_ADDR` 指到本機的 HTTP server，就能收到真的事件餵給 History Server。約 1 分鐘，很值得重用。
+- 這次沒有 `add_repo` 工具，但 fork 已經有權限，clone 和 push 都正常。
+- WebFetch 只能讀 WebSearch 找到的網址；直接給的網址會等授權 5 到 7 分鐘後逾時，不要試。
+- 讀不到的頁面：issue 4767、PR 5570（各試兩次，都被限流）。
+
+### 下一個要掃的
+
+1. 上面的 filter 懷疑點
+2. `logcollector/collector.go`（4 次）和 `historyserver/cmd/collector/main.go`（4 次）
+3. `batchscheduler/volcano/volcano_scheduler.go`（4 次），和 yunikorn、kai、scheduler-plugins 對照；YuniKorn 加 clusterSelector 的 panic 已有 issue 5703
+4. `kubectl-plugin/pkg/cmd/job/job_submit.go`（先看 PR 5705）
+
 ## 2027-01-01
 
 upstream master：`cb88054f4a4cdc3c9f1abee1780ca1cdadc6bd67`（和前一天相同）
